@@ -1,0 +1,162 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # OpenList file list / WebDAV program,
+    # packaged from the official
+    # openlistteam/openlist Docker Hub
+    # image, pinned to the v4.2.10 tag
+    # for amd64 and arm64 (verified from
+    # the Docker Hub API), not latest.
+    # OpenList is the community-maintained
+    # fork of AList: a separate project,
+    # organisation, image and release line
+    # (v4.x) from AList, disclosed as such
+    # in all 26 languages. It is AGPL-3.0
+    # licensed (see upstream-LICENSE.txt)
+    # and the OpenList name is a trademark
+    # of its owner. This is the plain base
+    # variant without the optional ffmpeg
+    # and aria2 helpers, so video
+    # thumbnail generation and offline
+    # download are limited. One container,
+    # one published port, no external
+    # database: the embedded SQLite
+    # database is used by default.
+    image: openlistteam/openlist:v4.2.10
+    container_name: __APP_ID__
+    hostname: openlist
+    restart: unless-stopped
+    # Web interface and WebDAV (port 5244
+    # inside the container) at
+    # <NAS>:18522. The image also exposes
+    # 5245 for optional HTTPS, which is
+    # disabled by default (https_port -1
+    # in the generated config) and needs
+    # TLS certificates; it is not
+    # published. The built-in FTP, SFTP
+    # and S3 servers are likewise disabled
+    # in the generated config and are not
+    # published. Traffic is plain
+    # unencrypted HTTP; trusted LAN only,
+    # never expose it to the internet.
+    ports:
+      - "18522:5244"
+    # Everything lives under
+    # /opt/openlist/data, the image's own
+    # declared VOLUME: the generated
+    # config.json, the embedded SQLite
+    # database (data.db) with accounts,
+    # storages and settings, logs and the
+    # generated initial credentials file.
+    # Mounting the TOS data folder there
+    # keeps all of it in that single
+    # folder; back it up with the rest of
+    # the NAS data, and note that anyone
+    # who can read the folder can read
+    # the stored storage credentials and
+    # the initial admin password in it.
+    # Folders to share are added as
+    # storages from the web interface.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/opt/openlist/data
+    # Configuration by environment only;
+    # no fixed credentials are set here
+    # (the wrapper below generates them).
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - no_proxy=127.0.0.1,localhost
+    # user: "1001:1001" is the official
+    # image's own unprivileged openlist
+    # user, stated explicitly: the server
+    # never runs as root, so no root
+    # exemption is needed. No privileged
+    # mode, host networking or device
+    # access is needed.
+    user: "1001:1001"
+    # Third-party connection disclosure:
+    # OpenList connects only to the
+    # storages the administrator
+    # configures (for example Google
+    # Drive, OneDrive, Dropbox, S3,
+    # WebDAV, FTP/SFTP or SMB), using the
+    # credentials entered for them, and
+    # sends no data anywhere else by
+    # itself. Two upstream defaults do
+    # reach third parties from the
+    # browser and are disclosed in all 26
+    # languages: the default logo and
+    # favicon are loaded from
+    # res.oplist.org, and the default
+    # settings point the OCR API at
+    # openlistteam-ocr-api-server.hf.space
+    # and office document previews at
+    # Microsoft / Google viewer services
+    # when those features are used; all
+    # three can be changed or cleared in
+    # the settings. No analytics or
+    # telemetry. Privacy: configuration,
+    # the SQLite database, stored storage
+    # credentials and the generated
+    # initial admin password live in the
+    # app data folder on this NAS.
+    # Entrypoint wrapper: upstream
+    # v4.2.10 creates no admin account by
+    # itself (an unauthenticated web setup
+    # wizard would otherwise claim it) and
+    # only creates one from
+    # OPENLIST_ADMIN_PASSWORD, so on first
+    # start the wrapper generates a random
+    # admin password, stores it in
+    # data/initial-credentials.txt in the
+    # app data folder (mode 600), exports
+    # it for that first creation and then
+    # execs the official image entrypoint.
+    # Later starts reuse the file; the
+    # variable is ignored once the admin
+    # account exists, so changing the
+    # password in the web interface is
+    # never undone. The guest account is
+    # created disabled. Upstream also
+    # prints the initial password to the
+    # container log on first creation;
+    # read it from the credentials file,
+    # log in and change it immediately.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        cred=/opt/openlist/data/initial-credentials.txt
+        if [ ! -s "$cred" ]; then
+          pw=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          if [ -z "$pw" ]; then
+            echo "admin password generation failed; refusing to start" >&2
+            exit 1
+          fi
+          printf 'username: admin\npassword: %s\n' "$pw" > "$cred"
+          chmod 600 "$cred"
+        fi
+        OPENLIST_ADMIN_PASSWORD=$(sed -n 's/^password: //p' "$cred")
+        if [ -z "$OPENLIST_ADMIN_PASSWORD" ]; then
+          echo "initial credentials file unreadable; refusing to start" >&2
+          exit 1
+        fi
+        export OPENLIST_ADMIN_PASSWORD
+        exec /entrypoint.sh
+    # Healthcheck: busybox wget is in the
+    # alpine base; probe the /ping
+    # endpoint on loopback with proxy
+    # variables unset so they cannot
+    # divert it. start_period covers
+    # first-start database creation.
+    healthcheck:
+      test: ["CMD-SHELL", "env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY wget --no-verbose --tries=1 --spider http://127.0.0.1:5244/ping || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+x-app-meta:
+  web:
+    port: 18522
+    protocol: http
